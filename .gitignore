@@ -1,0 +1,25 @@
+# secrets — never commit test-mode keys or webhook secrets
+.env
+.env.local
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# captured signal + trained weights (regenerate with `make data` / `make pretrain`)
+data/raw/*.jsonl
+data/processed/*.parquet
+data/processed/*.npz
+artifacts/*.pt
+artifacts/*.joblib
+artifacts/*.json
+!**/.gitkeep
+
+# os
+.DS_Store
+Thumbs.db

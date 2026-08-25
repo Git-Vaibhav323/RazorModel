@@ -1,0 +1,24 @@
+# --- core model + probes -------------------------------------------------
+torch>=2.2,<3.0            # small encoder, masked-feature pretraining (CPU is fine)
+numpy>=1.26
+pandas>=2.1
+scikit-learn>=1.4          # the task probes: logistic regression on frozen embeddings
+scipy>=1.11
+
+# --- data ---------------------------------------------------------------
+Faker>=24.0                # India-specific patterns test-mode traffic won't produce
+pyarrow>=15.0              # parquet for the processed feature store
+
+# --- ingestion ----------------------------------------------------------
+fastapi>=0.110             # webhook receiver + local Razorpay-shaped gateway
+uvicorn[standard]>=0.29
+httpx>=0.27                # client for both api.razorpay.com and the local gateway
+python-dotenv>=1.0
+
+# --- explanation + demo -------------------------------------------------
+shap>=0.45                 # per-decision audit trail (track requirement)
+streamlit>=1.33
+altair>=5.2
+
+# --- dev ----------------------------------------------------------------
+pytest>=8.0
