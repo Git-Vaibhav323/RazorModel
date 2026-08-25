@@ -37,10 +37,11 @@ anything.
 15. [Design decisions and why](#design-decisions-and-why)
 16. [Questions a panel will ask](#questions-a-panel-will-ask)
 17. [Engineering notes](#engineering-notes)
-18. [Verification](#verification)
-19. [Limitations and what I would do next](#limitations-and-what-i-would-do-next)
-20. [Repo map](#repo-map)
-21. [Command reference](#command-reference)
+18. [The demo](#the-demo)
+19. [Verification](#verification)
+20. [Limitations and what I would do next](#limitations-and-what-i-would-do-next)
+21. [Repo map](#repo-map)
+22. [Command reference](#command-reference)
 
 ---
 
@@ -687,21 +688,123 @@ episode-promotion dragged day-3 payments into the test split. Not a leak — tho
 rows left training — but it broke the clean "train is strictly before test"
 story. Episodes are now temporally coherent.
 
+**Streamlit silently strips SVG.** Both `st.html` and
+`st.markdown(unsafe_allow_html=True)` sanitise their input and drop `<defs>` and
+`<marker>` — so the architecture diagram's arrowheads vanished, and in this
+figure's case the entire SVG did. Worse, it fails *quietly*: the page renders,
+just with a blank space where the diagram should be. The fix is to encode the SVG
+as a base64 data URI and pass it to `st.image`, which goes through as a plain
+`<img src>` and cannot be sanitised. `svg_data_uri()` parses the markup with
+ElementTree first, so a malformed diagram fails loudly in one line rather than as
+an empty rectangle in front of a panel.
+
+This one is worth dwelling on: the first verification pass *reported the figure
+as missing*, but only because the assertion happened to look for a `role="img"`
+attribute the sanitiser had also stripped. A check that looked for the SVG a
+different way would have passed while the figure was still invisible. Assertions
+that can pass for the wrong reason are worse than no assertions.
+
+---
+
+## The demo
+
+```bash
+streamlit run kavach/app/streamlit_app.py      # → http://localhost:8501
+```
+
+Four tabs, in the order a panel sees them. Everything runs off local artifacts —
+**no network calls anywhere**, so nothing in the demo can fail because a venue's
+wifi did.
+
+### 1 · The idea
+
+The architecture as a rendered figure, and the three numbers the whole argument
+rests on: a **149,376-parameter** encoder, **5 probes fitted in 2.95s combined**,
+and a new task trained live in about a second. One paragraph of claim underneath;
+the data-source and split detail folded into an expander so it is available when
+asked for and out of the way when not.
+
+### 2 · Follow one payment
+
+The walkthrough, one click at a time — gateway → receiver → featuriser → encoder
+→ probe → audit trail. Pick any real payment from the held-out window (caught,
+false positive, or missed) and step through what actually happened to it:
+
+- the signed webhook payload as the gateway emitted it
+- the HMAC check and dedupe key
+- the 42 features, **read from state before it was updated** — the step where the
+  point-in-time rule becomes visible rather than asserted
+- the 128-dim embedding, as a bar chart
+- the score against the operating threshold, on the score distribution
+- the masked-field attribution, ranked, in log-odds
+
+This is the tab for a panelist who tunes out at "masked-feature pretraining".
+It never says a number it cannot show.
+
+### 3 · Results, honestly
+
+Cost-vs-alert-rate is the centerpiece, not the table — scores are bimodal, so a
+threshold axis crushes the interesting region into one pixel. A dashed line marks
+where the detector actually operates. Switch detectors and the curve changes.
+
+When a probe's test precision falls meaningfully below what it reached on
+validation, the tab **says so in a warning box** rather than leaving it in the
+table for someone to notice. `dispute_risk` triggers it: 40% on validation,
+15.7% on test.
+
+Every displayed metric is read from `artifacts/probe_report.json` — the same file
+this README's results table is generated from — rather than recomputed. A number
+on screen that disagrees with the document by a decimal is a credibility problem
+in the room, so the sidebar carries a live consistency check that warns if the
+two ever diverge.
+
+### 4 · Train a probe live
+
+The demo moment. Three ways to define a task:
+
+- **Held-out risk type** — `refund_abuse` / `refund_incoming`, which ship with no
+  probe on disk (check `artifacts/probes/`)
+- **Paste labelled rows** — paste payment ids you consider risky and get a
+  few-shot detector, with a **one-click pre-baked example** as the fallback if a
+  paste goes wrong mid-demo
+- **Custom definition** — a pandas query over `y_` columns only; a definition
+  written in terms of a *feature* is rejected rather than silently accepted,
+  because that would make the resulting score circular
+
+Elapsed training time is shown on screen, not narrated from memory. Results are
+keyed by task name in session state, so switching tabs and coming back does not
+lose a result that was already on display. ROC-AUC and PR-AUC lift are shown
+beside precision, because at a 0.2% base rate precision alone makes a working
+detector look broken.
+
+### Built for a live room
+
+- **Warm on launch.** Encoder, embedding cache, probes and held-out scores load
+  once behind a progress bar, and the sidebar shows a **Warm** badge. The first
+  click of the session is never a 12-second rebuild in front of an audience.
+- **No stack traces.** Every panel that can fail is wrapped and fails to a
+  readable message.
+- **No network.** Tabs 2–4 touch nothing but local artifacts.
+
 ---
 
 ## Verification
 
-The Streamlit demo was verified by driving it with Playwright against a real
-Chrome, not by assertion:
+The demo was verified by driving it with Playwright against a real Chrome, not by
+assertion. Playwright is a dev-only tool and is deliberately *not* in
+`requirements.txt`.
 
-- All four tabs render, **0 JS errors, 0 console errors**
-- "Train the probe" clicked in-browser → results rendered, **0.82s on screen**
-- Audit trail rendered at **57ms**
+- All four tabs render — **0 JS errors, 0 console errors**
+- All six walkthrough steps advance, and the final step renders a real attribution
+- `dispute_risk` triggers the val→test precision warning
+- "Train the probe" clicked in-browser → **1.12s** on screen for the held-out
+  task; the paste-mode fallback trains successfully too
+- A trained result **survives a tab round-trip** (session state verified, not
+  assumed)
+- Audit trail renders in **60–100ms** depending on load
 - Fresh-clone path tested by deleting the embedding cache: rebuilds in **12.5s**
   from the committed encoder
 - **29/29 tests pass**
-
-Playwright is a dev-only tool and is deliberately *not* in `requirements.txt`.
 
 ---
 
@@ -758,7 +861,7 @@ kavach/
     train_all.py             train every built-in probe, report held-out metrics
   eval/metrics.py            precision/recall/PR-AUC/lift + the rupee cost model
   explain/audit.py           masked-field attribution + KernelSHAP cross-check
-  app/streamlit_app.py       the demo
+  app/streamlit_app.py       the demo — warm-up, walkthrough, results, live probe
 tests/
   test_leakage.py            the tests that make the metrics believable
   test_pipeline.py           signing, schema, encoder, masking
