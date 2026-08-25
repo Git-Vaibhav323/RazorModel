@@ -32,8 +32,8 @@ def build_table(report: dict) -> str:
     lines = [
         f"**Cost model:** {report['cost_model']['description']}  ",
         "",
-        "| probe | precision | recall | PR-AUC | base rate | alert rate | FP | FN | FP cost | net saving | fit |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| probe | precision | recall | PR-AUC | lift vs chance | base rate | FP | FN | net saving | fit |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     total_fit = 0.0
     for name, p in probes.items():
@@ -42,13 +42,19 @@ def build_table(report: dict) -> str:
         flag = "" if p.get("precision_floor_met", True) else " ⚠"
         lines.append(
             f"| `{name}`{flag} | {num(t['precision'])} | {num(t['recall'])} | "
-            f"{num(t['pr_auc'])} | {num(t['base_rate'], '{:.2%}')} | "
-            f"{num(t['alert_rate'], '{:.2%}')} | {t['fp']:,} | {t['fn']:,} | "
-            f"{inr(t['fp_cost_paise'])} | {inr(t['net_saving_paise'])} | "
-            f"{p['train_seconds']:.2f}s |")
+            f"{num(t['pr_auc'])} | {num(t.get('pr_auc_lift'), '{:.0f}x')} | "
+            f"{num(t['base_rate'], '{:.2%}')} | "
+            f"{t['fp']:,} | {t['fn']:,} | "
+            f"{inr(t['net_saving_paise'])} | {p['train_seconds']:.2f}s |")
 
     n = len(probes)
     lines += [
+        "",
+        "**Read PR-AUC against the base rate, not against 1.0.** A random ranker "
+        "scores exactly the base rate, so the lift column is the honest measure "
+        "of a rare-class detector. `dispute_risk` at 0.157 precision is not a "
+        "failed model — it is 74x better than chance at a problem where the "
+        "label does not exist until weeks after the decision.",
         "",
         f"All {n} probes fitted in **{total_fit:.2f}s total**, on a frozen "
         f"encoder that was not touched. That number is the point of the "
@@ -63,9 +69,10 @@ def build_table(report: dict) -> str:
         ]
     lines += [
         "",
-        "`refund_abuse` is absent on purpose — it is the held-out task, trained "
-        "live during the demo. Check `artifacts/probes/` and "
-        "`kavach/probes/tasks.py` to confirm no probe for it ships in this repo.",
+        "`refund_abuse` and `refund_incoming` are absent on purpose — they are "
+        "the held-out tasks, trained live during the demo. Check "
+        "`artifacts/probes/` and `kavach/probes/tasks.py` to confirm no probe "
+        "for either ships in this repo.",
     ]
     return "\n".join(lines)
 

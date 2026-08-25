@@ -107,7 +107,8 @@ class Probe:
             "precision_floor": self.precision_floor,
             "precision_floor_met": self.precision_floor_met,
             "test": {k: m.get(k) for k in (
-                "precision", "recall", "f1", "pr_auc", "roc_auc", "base_rate",
+                "precision", "recall", "f1", "pr_auc", "pr_auc_lift",
+                "roc_auc", "base_rate",
                 "alert_rate", "tp", "fp", "fn", "tn", "n",
                 "fp_cost_paise", "fn_cost_paise", "total_cost_paise",
                 "do_nothing_cost_paise", "net_saving_paise", "saving_frac")},

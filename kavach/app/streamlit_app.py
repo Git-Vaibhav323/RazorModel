@@ -19,6 +19,7 @@ import sys
 import time
 from pathlib import Path
 
+import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -61,11 +62,26 @@ def load_model():
 
 @st.cache_resource(show_spinner="loading embeddings...")
 def load_embeddings(n_rows: int):
+    """Load the embedding cache, rebuilding it if absent or stale.
+
+    The cache is the one artifact not committed - 17MB, and it regenerates from
+    the frozen encoder in about twelve seconds. Rebuilding here rather than
+    erroring means `make demo` works from a fresh clone, which is the difference
+    between the demo running and not running on someone else's laptop.
+    """
     cache = EmbeddingCache()
-    if not cache.exists():
+    if cache.exists():
+        cache.load()
+        if len(cache) == n_rows:
+            return cache
+
+    if not (CFG.artifact_dir / "encoder.pt").exists():
         return None
-    cache.load()
-    return cache if len(cache) == n_rows else None
+    with st.spinner("building embedding cache from the frozen encoder..."):
+        encoder, schema = load_model()
+        cache.build(encoder, schema, load_features())
+        cache.save()
+    return cache
 
 
 df = load_features()
@@ -179,6 +195,8 @@ with tabs[1]:
                 "precision": m.get("precision"),
                 "recall": m.get("recall"),
                 "PR-AUC": m.get("pr_auc"),
+                "lift": m.get("pr_auc_lift"),
+                "ROC-AUC": m.get("roc_auc"),
                 "base rate": m.get("base_rate"),
                 "alert rate": m.get("alert_rate"),
                 "FP": m.get("fp"), "FN": m.get("fn"),
@@ -191,6 +209,7 @@ with tabs[1]:
         st.dataframe(
             table.style.format({
                 "precision": "{:.3f}", "recall": "{:.3f}", "PR-AUC": "{:.3f}",
+                "lift": "{:.0f}x", "ROC-AUC": "{:.3f}",
                 "base rate": "{:.2%}", "alert rate": "{:.2%}",
                 "FP cost": "₹{:,.0f}", "FN cost": "₹{:,.0f}",
                 "net saving": "₹{:,.0f}", "fit (s)": "{:.2f}",
@@ -214,22 +233,67 @@ with tabs[1]:
             scores = probe.score(X_test)
             sweep = threshold_sweep(y_test, scores,
                                     split.test["amount"].to_numpy(), cost)
+            m_alert = float((scores >= probe.threshold).mean())
+            # Clip the x-axis to a plausible operating range. Both charts are
+            # otherwise dominated by the "flag everything" end, where FP cost is
+            # 250x the entire FN budget - so the axis blows out and the actual
+            # cost minimum, which lives under 1% alert rate, is one pixel off
+            # the origin. No ops team flags 60% of traffic; showing that region
+            # at full scale hides the only part of the curve anyone decides on.
+            x_max = float(min(1.0, max(0.05, m_alert * 8)))
+            sweep = sweep[sweep.alert_rate <= x_max]
 
             left, right = st.columns(2)
             with left:
-                st.markdown("**Total cost vs threshold**")
-                st.line_chart(
-                    sweep.set_index("threshold")[
-                        ["fp_cost_paise", "fn_cost_paise", "total_cost_paise"]
-                    ].rename(columns={"fp_cost_paise": "false positives",
-                                      "fn_cost_paise": "missed losses",
-                                      "total_cost_paise": "total"}) / 100)
-                st.caption(f"Operating threshold {probe.threshold:.4f}. The "
-                           f"minimum is a trade, not a free lunch: pushing recall "
-                           f"up moves cost from the orange line to the blue one.")
+                st.markdown("**Cost vs how much traffic you flag**")
+                # Plotted against alert rate, not raw threshold. A good probe's
+                # scores are bimodal - card_testing sits at PR-AUC 0.99 - so on a
+                # threshold axis every interesting point is crushed into the
+                # first pixel and the chart reads as three flat lines. Alert rate
+                # is near-uniform by construction (the grid is score quantiles)
+                # and is the axis an ops team actually reasons about: "if I flag
+                # 1% of traffic, what does it cost me?"
+                melted = sweep.melt(
+                    id_vars=["alert_rate"],
+                    value_vars=["fp_cost_paise", "fn_cost_paise", "total_cost_paise"],
+                    var_name="component", value_name="paise")
+                melted["cost"] = melted["paise"] / 100
+                melted["component"] = melted["component"].map({
+                    "fp_cost_paise": "false positives",
+                    "fn_cost_paise": "missed losses",
+                    "total_cost_paise": "total"})
+                st.altair_chart(
+                    alt.Chart(melted).mark_line().encode(
+                        x=alt.X("alert_rate:Q", title="share of traffic flagged",
+                                axis=alt.Axis(format="%")),
+                        y=alt.Y("cost:Q", title="cost (₹)"),
+                        color=alt.Color("component:N", title=None,
+                                        legend=alt.Legend(orient="bottom")),
+                        tooltip=["alert_rate", "component", "cost"],
+                    ).properties(height=300),
+                    use_container_width=True)
+                st.caption(f"Operating threshold {probe.threshold:.4f} "
+                           f"({m_alert:.2%} of traffic). Axis clipped to "
+                           f"{x_max:.0%} — beyond that you are flagging real "
+                           f"customers wholesale. The minimum is a trade, not a "
+                           f"free lunch: pushing recall up moves cost off the "
+                           f"missed-losses line and onto the false-positives one.")
             with right:
-                st.markdown("**Precision / recall vs threshold**")
-                st.line_chart(sweep.set_index("threshold")[["precision", "recall"]])
+                st.markdown("**Precision / recall vs how much traffic you flag**")
+                pr = sweep.melt(id_vars=["alert_rate"],
+                                value_vars=["precision", "recall"],
+                                var_name="metric", value_name="value")
+                st.altair_chart(
+                    alt.Chart(pr).mark_line().encode(
+                        x=alt.X("alert_rate:Q", title="share of traffic flagged",
+                                axis=alt.Axis(format="%")),
+                        y=alt.Y("value:Q", title=None,
+                                scale=alt.Scale(domain=[0, 1])),
+                        color=alt.Color("metric:N", title=None,
+                                        legend=alt.Legend(orient="bottom")),
+                        tooltip=["alert_rate", "metric", "value"],
+                    ).properties(height=300),
+                    use_container_width=True)
 
             m = binary_metrics(y_test, scores, probe.threshold,
                                split.test["amount"].to_numpy(), cost)
@@ -400,15 +464,29 @@ in memory — the same function the pre-built probes were trained with.
                 a, b, c, d = st.columns(4)
                 a.metric("Precision (held out)", f"{m['precision']:.3f}")
                 b.metric("Recall (held out)", f"{m['recall']:.3f}")
-                c.metric("PR-AUC", f"{m['pr_auc']:.3f}")
-                d.metric("Net saving", inr(m["net_saving_paise"]),
-                         f"{m['saving_frac']:.1%}")
+                # PR-AUC alone is misleading at a 0.2% base rate, where a random
+                # ranker scores 0.002. Showing the lift and ROC-AUC beside it is
+                # what separates "the encoder cannot separate this class" from
+                # "the encoder separates it well and the threshold is cautious".
+                c.metric("PR-AUC", f"{m['pr_auc']:.3f}",
+                         f"{m['pr_auc_lift']:.0f}x chance")
+                d.metric("ROC-AUC", f"{m['roc_auc']:.3f}")
+
+                st.caption(
+                    f"A random ranker scores PR-AUC {m['base_rate']:.4f} here "
+                    f"(the base rate), so {m['pr_auc']:.3f} is "
+                    f"{m['pr_auc_lift']:.0f}x chance. ROC-AUC "
+                    f"{m['roc_auc']:.3f} says how well the frozen encoder "
+                    f"separates the class; precision says what one particular "
+                    f"threshold does with that separation. They are different "
+                    f"questions and this panel shows both.")
 
                 e, f_, g, h = st.columns(4)
                 e.metric("True positives", f"{m['tp']:,}")
                 f_.metric("False positives", f"{m['fp']:,}")
                 g.metric("Missed", f"{m['fn']:,}")
-                h.metric("Alert rate", f"{m['alert_rate']:.2%}")
+                h.metric("Net saving", inr(m["net_saving_paise"]),
+                         f"{m['saving_frac']:.1%}")
 
                 st.caption(f"Base rate in the test window {m['base_rate']:.2%}. "
                            f"Threshold {probe.threshold:.4f}, chosen on "

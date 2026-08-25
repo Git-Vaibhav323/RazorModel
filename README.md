@@ -200,9 +200,52 @@ Held-out test window. Thresholds chosen on validation and applied unchanged.
 
 <!-- RESULTS -->
 
-_Run `make all` then `python scripts/update_readme_results.py` to populate._
+**Cost model:** FP = 15% of amount + ₹20   |   FN = 100% of amount + ₹1,500  
+
+| probe | precision | recall | PR-AUC | lift vs chance | base rate | FP | FN | net saving | fit |
+|---|---|---|---|---|---|---|---|---|---|
+| `card_testing` | 0.913 | 0.955 | 0.992 | 392x | 0.25% | 2 | 1 | ₹31,280 | 0.14s |
+| `upi_retry_storm` | 0.771 | 0.860 | 0.815 | 165x | 0.49% | 11 | 6 | ₹603,225 | 0.25s |
+| `velocity_fraud` | 0.583 | 0.875 | 0.837 | 911x | 0.09% | 5 | 1 | ₹372,105 | 0.39s |
+| `dispute_risk` | 0.157 | 0.486 | 0.298 | 74x | 0.40% | 91 | 18 | ₹287,933 | 1.43s |
+| `fraud_any` | 0.309 | 0.684 | 0.601 | 45x | 1.34% | 179 | 37 | ₹1,210,154 | 0.74s |
+
+**Read PR-AUC against the base rate, not against 1.0.** A random ranker scores exactly the base rate, so the lift column is the honest measure of a rare-class detector. `dispute_risk` at 0.157 precision is not a failed model — it is 74x better than chance at a problem where the label does not exist until weeks after the decision.
+
+All 5 probes fitted in **2.95s total**, on a frozen encoder that was not touched. That number is the point of the architecture — adding a risk task costs a second, not a retrain.
+
+`refund_abuse` and `refund_incoming` are absent on purpose — they are the held-out tasks, trained live during the demo. Check `artifacts/probes/` and `kavach/probes/tasks.py` to confirm no probe for either ships in this repo.
 
 <!-- /RESULTS -->
+
+---
+
+## What the results actually showed
+
+Two findings worth stating before anyone asks:
+
+**Thresholds chosen on validation do not always hold on test.** `dispute_risk`
+clears its 40% precision floor on validation and then delivers 15.7% on test.
+That is not a bug — it is what happens when an operating point is fitted to 51
+validation positives. With rare classes, the threshold is a noisier estimate
+than the ranking is, which is why the training output prints the validation
+positive count next to every threshold it picks. The fix is more data, not a
+better-sounding number.
+
+**Ranking is consistently stronger than the operating point.** `refund_abuse`
+scores ROC-AUC 0.962 — the frozen encoder separates serial returners cleanly —
+while sitting at 0.29 precision once a threshold is applied. The representation
+is doing its job; converting that into a shippable decision is a separate
+problem, and conflating the two is how detectors get oversold.
+
+**`card_testing` is the easiest class here, and partly by construction.** Real
+card testing from a single identity produces 20-50 distinct cards in minutes,
+which nothing benign does — so the class is genuinely easy, and the generator
+makes it slightly easier still. Benign customers in this dataset do switch and
+add cards mid-checkout after a decline (that hard negative is deliberate), but a
+distributed attacker rotating burner identities would defeat the per-identity
+card-velocity signal entirely. The 0.913 precision is real; it is not evidence
+the system would catch a competent attacker.
 
 ---
 
@@ -323,5 +366,3 @@ tests/
 PyTorch (CPU) · scikit-learn · FastAPI · Faker · SHAP · Streamlit · pandas /
 pyarrow. Everything free and open source; no paid API, model, or infrastructure
 anywhere in the stack.
-#   R a z o r M o d e l  
- 

@@ -109,8 +109,16 @@ def binary_metrics(y_true: np.ndarray, scores: np.ndarray, threshold: float,
         if 0 < y_true.sum() < len(y_true):
             out["pr_auc"] = float(average_precision_score(y_true, scores))
             out["roc_auc"] = float(roc_auc_score(y_true, scores))
+            # PR-AUC has to be read against the base rate, because a random
+            # ranker scores exactly the base rate. At a 0.23% base rate, a
+            # PR-AUC of 0.15 is 65x better than chance and reads as a failure
+            # to anyone who compares it to 1.0. Reporting the lift alongside it
+            # is what stops a real result from looking like a bad one - and,
+            # equally, stops a lift of 1.2x from hiding behind a big ROC-AUC.
+            out["pr_auc_lift"] = (out["pr_auc"] / out["base_rate"]
+                                  if out["base_rate"] > 0 else float("nan"))
         else:
-            out["pr_auc"] = out["roc_auc"] = float("nan")
+            out["pr_auc"] = out["roc_auc"] = out["pr_auc_lift"] = float("nan")
 
     if amounts is not None and cost is not None:
         amounts = np.asarray(amounts, dtype=float)
@@ -198,7 +206,8 @@ def format_report(name: str, m: dict[str, Any]) -> str:
         f"({m['base_rate']:.2%} base rate)",
         f"    precision {m['precision']:.3f}   recall {m['recall']:.3f}   "
         f"F1 {m['f1']:.3f}",
-        f"    PR-AUC    {m['pr_auc']:.3f}   ROC-AUC {m['roc_auc']:.3f}",
+        f"    PR-AUC    {m['pr_auc']:.3f}   ROC-AUC {m['roc_auc']:.3f}   "
+        f"lift over chance {m.get('pr_auc_lift', float('nan')):.1f}x",
         f"    tp={m['tp']:,}  fp={m['fp']:,}  fn={m['fn']:,}  tn={m['tn']:,}",
         f"    alert rate {m['alert_rate']:.2%}  "
         f"false-positive rate {m['false_positive_rate']:.3%}",

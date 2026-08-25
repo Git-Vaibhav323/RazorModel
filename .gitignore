@@ -11,13 +11,20 @@ venv/
 .pytest_cache/
 .ipynb_checkpoints/
 
-# captured signal + trained weights (regenerate with `make data` / `make pretrain`)
+# Captured signal and derived data: regenerate with `make data` / `make features`.
 data/raw/*.jsonl
 data/processed/*.parquet
 data/processed/*.npz
-artifacts/*.pt
-artifacts/*.joblib
-artifacts/*.json
+
+# The embedding cache is 17MB and rebuilds from the encoder in ~12 seconds.
+# Not worth carrying in a public repo.
+artifacts/embeddings.npz
+
+# Everything else in artifacts/ IS committed on purpose: the frozen encoder
+# (~600KB), the feature schema, the probes, and the metrics report. Together
+# they are what makes `make demo` work from a fresh clone without a 25-minute
+# rebuild - and what lets anyone check the reported numbers against the exact
+# weights that produced them.
 !**/.gitkeep
 
 # os

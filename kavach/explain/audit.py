@@ -18,7 +18,10 @@ standing in for a missing field, on this exact distribution. So "what does the
 model think if it does not know the method?" has a learned, in-distribution
 answer, and attribution for field j is:
 
-    contribution_j = score(row) - score(row with field j masked)
+    contribution_j = logit(score(row)) - logit(score(row with field j masked))
+
+in log-odds rather than probability, because a flagged row often sits at 0.9999
+where the sigmoid is flat and every attribution would round to nothing.
 
 Two consequences worth stating plainly:
 
@@ -47,11 +50,17 @@ from ..model.schema import FeatureSchema
 from ..probes.probe import Probe
 
 
+def _logit(p):
+    """log-odds, clipped so a saturated score cannot produce an infinity."""
+    p = np.clip(p, 1e-9, 1.0 - 1e-9)
+    return np.log(p / (1.0 - p))
+
+
 @dataclass
 class FieldReason:
     field: str
     value: Any
-    contribution: float          # signed: + pushed the score up
+    contribution: float          # signed log-odds: + pushed the score up
     context: str                 # human-readable rarity / percentile
 
     def line(self) -> str:
@@ -140,13 +149,21 @@ class MaskedFieldExplainer:
         scores = self.probe.score(embeddings)
         base, masked = float(scores[0]), scores[1:]
 
+        # Attribute in LOGIT space, not probability space. A flagged row often
+        # scores 0.9999, where the sigmoid is flat: removing even a decisive
+        # field moves the probability by 0.0008 and every reason in the audit
+        # trail reads as negligible. In logit space the probe is linear, so the
+        # numbers are both meaningful and comparable across rows.
+        base_l = _logit(base)
+        masked_l = _logit(masked)
+
         reasons = []
         for j, col in enumerate(self.fields):
             raw = frame.iloc[0].get(col)
             pos = float(num[0, j - self.n_cat]) if j >= self.n_cat else None
             reasons.append(FieldReason(
                 field=col, value=raw,
-                contribution=float(base - masked[j]),
+                contribution=float(base_l - masked_l[j]),
                 context=self._context(col, raw, pos),
             ))
 

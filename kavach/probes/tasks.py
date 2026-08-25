@@ -7,12 +7,17 @@ built-in probes were made. There is no special path for the demo.
 
 WHICH TASKS EXIST, AND ONE THAT DELIBERATELY DOES NOT
 ------------------------------------------------------
-``refund_abuse`` is generated in the data, seen by the encoder during
-pretraining (unlabelled, like everything else), and has **no probe built for
-it**. It is held back for the panel round: the encoder has never been told that
-serial returners are a category, and a probe for them gets trained on stage in
-seconds. Keeping it out of :data:`BUILTIN_TASKS` is what makes that honest -
-the claim is checkable by grepping this file rather than taken on trust.
+``refund_incoming`` and ``refund_abuse`` are both present in the data, both
+seen by the encoder during pretraining (unlabelled, like everything else), and
+both have **no probe built for them**. They are held back for the panel round:
+the encoder has never been told that returns are a category, and a probe gets
+trained on stage in seconds. Keeping them out of :data:`BUILTIN_TASKS` is what
+makes that honest - the claim is checkable by grepping this file rather than
+taken on trust.
+
+Two of them, at deliberately different difficulties. Demoing only the one that
+works would be a magic trick; demoing both shows the method's range and its
+limit in the same minute.
 """
 from __future__ import annotations
 
@@ -95,16 +100,36 @@ BUILTIN_TASKS: dict[str, TaskSpec] = {
 }
 
 #: Generated, pretrained on, and deliberately left without a probe. See module
-#: docstring - this is the live demo.
+#: docstring - these are the live demo. Two of them, at different difficulties,
+#: so the demo is not one cherry-picked task that happens to work.
 HELD_OUT_TASKS: dict[str, TaskSpec] = {
     "refund_abuse": TaskSpec(
         name="refund_abuse",
         description="Serial returner: repeated high-value purchases, nearly all "
                     "refunded",
         target=_is("refund_abuse"),
+        # Honestly the hardest task in the set, and worth showing as such: the
+        # label covers every payment in the episode, including the first - at
+        # which point the identity has no refund history at all and is
+        # genuinely indistinguishable from a normal shopper. The probe can only
+        # catch the later ones. A live demo that also shows a hard result is
+        # more convincing than one that only shows an easy one.
         loss_type="Fulfilment and reverse-logistics cost on goods that come "
                   "back, or never went out.",
-        min_precision=0.60,
+        min_precision=0.30,
+    ),
+    "refund_incoming": TaskSpec(
+        name="refund_incoming",
+        description="This payment will be refunded - return prediction at "
+                    "authorisation time",
+        # The track names fraud, returns and chargebacks as the three loss
+        # classes. Fraud and chargebacks have built-in probes; returns
+        # deliberately does not, so the live demo covers a real class rather
+        # than a contrived one.
+        target=lambda df: (df["y_refunded"] == 1).to_numpy(),
+        loss_type="Reverse logistics, restocking, and the working capital tied "
+                  "up between capture and refund.",
+        min_precision=0.30,
     ),
 }
 
