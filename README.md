@@ -7,14 +7,25 @@ it. Then solve every risk task — card testing, UPI retry storms, dispute
 prediction, account takeover — with a logistic regression on top of the frozen
 embeddings that trains in **under a second**.
 
+It ships as a **working risk console**, not a slide deck: an alert queue you can
+work, a case view with a real audit trail behind every flag, a threshold you can
+move and watch the cost curve answer, and a panel that trains a brand-new
+detector while you watch.
+
 The demo moment: name a risk type this repo has never built a detector for, and
-watch a probe get trained for it live, on stage, in seconds — without retraining
-anything.
+watch a probe get trained for it live, on stage, in about a second — without
+retraining anything.
 
 ```
 34,743 payment attempts  ·  42 point-in-time features  ·  149,376-parameter encoder
-5 probes fitted in 2.95s total  ·  audit trail in 57ms  ·  new task live in 0.82s
+5 probes fitted in 2.95s total  ·  audit trail in 57ms  ·  new task live in 1.0s
 ```
+
+And the result that does not flatter the architecture, measured and shipped in
+the same console: **a gradient-boosted tree on the raw features beats the frozen
+encoder on accuracy, on every task.** What the encoder buys is not accuracy — it
+is one shared representation and a new detector for the price of a dot product.
+[The measured version of that trade-off is below.](#does-the-encoder-earn-its-place)
 
 ---
 
@@ -30,18 +41,19 @@ anything.
 8. [Not leaking is the hard part](#not-leaking-is-the-hard-part)
 9. [Results](#results)
 10. [What the results actually showed](#what-the-results-actually-showed)
-11. [The false-positive cost model](#the-false-positive-cost-model)
-12. [Why was this flagged — the audit trail](#why-was-this-flagged--the-audit-trail)
-13. [Honesty: real, synthetic, assumed](#honesty-real-synthetic-assumed)
-14. [Defense-only](#defense-only)
-15. [Design decisions and why](#design-decisions-and-why)
-16. [Questions a panel will ask](#questions-a-panel-will-ask)
-17. [Engineering notes](#engineering-notes)
-18. [The demo](#the-demo)
-19. [Verification](#verification)
-20. [Limitations and what I would do next](#limitations-and-what-i-would-do-next)
-21. [Repo map](#repo-map)
-22. [Command reference](#command-reference)
+11. [Does the encoder earn its place?](#does-the-encoder-earn-its-place)
+12. [The false-positive cost model](#the-false-positive-cost-model)
+13. [Why was this flagged — the audit trail](#why-was-this-flagged--the-audit-trail)
+14. [Honesty: real, synthetic, assumed](#honesty-real-synthetic-assumed)
+15. [Defense-only](#defense-only)
+16. [Design decisions and why](#design-decisions-and-why)
+17. [Questions a panel will ask](#questions-a-panel-will-ask)
+18. [Engineering notes](#engineering-notes)
+19. [The console](#the-console)
+20. [Verification](#verification)
+21. [Limitations and what I would do next](#limitations-and-what-i-would-do-next)
+22. [Repo map](#repo-map)
+23. [Command reference](#command-reference)
 
 ---
 
@@ -104,8 +116,14 @@ testing  storm    risk     fraud     (trained live)
 
 ```bash
 make setup      # venv + deps (CPU-only torch)
-make all        # capture → featurise → pretrain → probes
-make demo       # Streamlit UI
+make console    # → http://127.0.0.1:8500
+```
+
+That works from a fresh clone: the frozen encoder, the probes and the metrics
+report are committed. Rebuild the whole thing from raw signal with:
+
+```bash
+make all        # capture → featurise → pretrain → probes → ablation
 ```
 
 Or step by step:
@@ -115,15 +133,21 @@ python -m kavach.ingest.capture --fresh      # gateway + receiver + traffic
 python -m kavach.data.featurize              # → data/processed/features.parquet
 python -m kavach.model.pretrain              # → artifacts/encoder.pt (frozen)
 python -m kavach.probes.train_all            # → held-out metrics
-streamlit run kavach/app/streamlit_app.py
+python -m kavach.eval.ablation               # → does the encoder earn its place?
+python -m kavach.serve                       # → the risk console
 ```
 
-On Windows: `scripts/run_pipeline.ps1` does all four.
+On Windows: `scripts/run_pipeline.ps1` runs the pipeline, `scripts/run_console.ps1`
+starts the console.
 
 **Runtime on a 4-core laptop, CPU only:** capture ~10 min · featurise 7s ·
-pretrain ~12 min · probes ~15s. The encoder and probes are committed, so a fresh
-clone can skip straight to `make demo` — the only missing artifact is the
-embedding cache, which rebuilds itself in 12.5s.
+pretrain ~12 min · probes ~15s · ablation ~30s. A fresh clone can skip straight
+to `make console` — the only missing artifact is the embedding cache, which the
+console rebuilds itself in ~15s behind a visible progress bar.
+
+**No JS toolchain.** The console's frontend is plain HTML, CSS and JavaScript in
+`kavach/serve/static` — no build step, no bundler, no CDN. It opens with the
+network unplugged.
 
 ---
 
@@ -476,6 +500,69 @@ attacker.
 
 ---
 
+## Does the encoder earn its place?
+
+This is the experiment an earlier version of this README named as its **largest
+gap**, and the first thing a panel would ask for. It is now run, committed to
+`artifacts/ablation.json`, and rendered on the console's **Model & data** page —
+whether or not the answer flatters the architecture.
+
+Three heads. The same splits, the same labels, the same threshold procedure, the
+same cost model. **One thing changes: what the head sees.**
+
+| arm | input |
+|---|---|
+| `encoder_probe` | logistic regression on the 128-dim frozen embedding — what ships |
+| `raw_linear` | the *same* logistic regression on the 42 raw fields, one-hot + quantile encoded with the *identical* schema — the transformer deleted, nothing else changed |
+| `raw_gbm` | histogram gradient boosting on that same raw matrix — a separate model per task, retrained from scratch |
+
+### PR-AUC and precision on the held-out window
+
+Bold marks the winning arm in each row.
+
+| task | encoder | raw linear | raw GBM | P (enc) | P (raw) | P (GBM) |
+|---|---|---|---|---|---|---|
+| `card_testing` | 0.992 | 0.998 | **1.000** | 0.913 | 1.000 | 1.000 |
+| `upi_retry_storm` | 0.815 | 0.659 | **0.936** | 0.771 | 0.543 | 0.867 |
+| `velocity_fraud` | 0.837 | 0.850 | **0.966** | 0.583 | 0.500 | 0.700 |
+| `dispute_risk` | 0.298 | 0.160 | **0.605** | 0.157 | 0.123 | 0.344 |
+| `fraud_any` | 0.601 | 0.542 | **0.910** | 0.309 | 0.375 | 0.756 |
+| **mean** | 0.709 | 0.642 | **0.883** | | | |
+
+### What this actually says
+
+**The transformer is doing something.** Delete it and run the identical model on
+the identical features, and PR-AUC drops from
+0.709 to 0.642 —
+the encoder wins on 3 of 5
+tasks, and on `upi_retry_storm` and `dispute_risk` the gap is large. The frozen
+representation is not decoration.
+
+**And a gradient-boosted tree beats both, on every task.** Mean PR-AUC
+0.883 against 0.709.
+On accuracy alone, for *this dataset at this scale*, a GBM on the raw features is
+the better answer. That is stated here in the README, printed by the tool, and
+shown on the console page rather than left for someone to find.
+
+**So what is the architecture buying?** Not accuracy — marginal cost. Read the
+same table as an operations question:
+
+| | frozen encoder + probes | gradient boosting |
+|---|---|---|
+| models to maintain | 1 encoder + 5 linear heads | 5 independent models |
+| total fitting time | **2.83s** | 16.14s |
+| a brand-new risk type costs | **one `fit` over embeddings already in memory (~1s)** | a full retrain |
+| explanation | exact — the head is linear in fixed inputs | approximate, per model |
+| shared signal across tasks | yes, by construction | none |
+
+That is the trade this project makes, and it is the honest form of the Vulcan
+argument: *one shared representation, cheap heads, no retraining from scratch* —
+not *this beats gradient boosting*. At 4 billion payments the accuracy column
+probably reads differently; at 34,743 it reads like this, and saying so is worth
+more than a table that only shows the arm that wins.
+
+---
+
 ## The false-positive cost model
 
 The track asks for false-positive cost explicitly, so it is a first-class object
@@ -643,16 +730,43 @@ base rate, not against 1.0. Predicting a dispute at authorisation time means
 predicting an event that does not exist for another 5–28 days.
 
 **"Why linear probes? You'd score higher with XGBoost."**
-Yes, and the result would say nothing about the encoder. The claim under test is
-that the *representation* separates these classes.
+You would, and I measured exactly how much: mean PR-AUC 0.883 against 0.709
+across the five tasks. But a model with capacity of its own would confound the
+experiment — a strong head can rescue a weak representation, and the result would
+say nothing about the encoder. Linear is what makes the probe a *measurement* of
+the representation rather than a competitor to it. It also makes the audit trail
+exact rather than approximate, and fits in under a second on stage.
 
 **"Why not just train one model per task?"**
-That is the thing being replaced. Watch: `refund_abuse` has no probe on disk,
-and one trains in 0.82s.
+That is the thing being replaced. Watch: `refund_abuse` has no probe on disk, and
+one trains in about a second, in the browser, on embeddings already in memory. Do
+that five more times and the encoder still has not been touched.
 
 **"Is the encoder actually doing anything, or is it the features?"**
-Fair challenge, and the honest answer is that this repo does not ship that
-ablation. See [limitations](#limitations-and-what-i-would-do-next).
+The right question, and it is now [measured rather than
+asserted](#does-the-encoder-earn-its-place). Delete the transformer and run the
+identical logistic regression on the identical features: mean PR-AUC falls from
+0.709 to 0.642, and the encoder wins on 3 of 5 tasks. So yes, it is doing
+something — and the same experiment says a gradient-boosted tree beats both on
+every task, which is on the results page of the console rather than buried here.
+
+**"Then why ship the encoder instead of the GBM?"**
+Because accuracy is not the only column. The GBM row is five independent models,
+each retrained from scratch, 16.1s of fitting, no shared signal and no path to a
+new risk type faster than a full retrain. The encoder row is one model fitted
+once, 2.8s for all five heads, and a new detector for the price of a dot product.
+At this scale the GBM wins on accuracy; the architecture is a bet that the
+marginal-cost column matters more as the number of risk questions grows — which
+is the same bet Vulcan is making at 4 billion payments. If the panel's answer is
+"for one merchant and five tasks, use the tree", that is a defensible answer and
+I would not argue with it.
+
+**"Your analyst moved a threshold. Did that change your reported numbers?"**
+No, and that is enforced rather than promised. A threshold override lives in the
+console's own store and changes what the queue shows; `probe_report.json` is
+never written by the UI, and anything the console recomputes is labelled as
+recomputed on screen. There is a test asserting every displayed metric still
+equals the committed file.
 
 ---
 
@@ -688,77 +802,128 @@ episode-promotion dragged day-3 payments into the test split. Not a leak — tho
 rows left training — but it broke the clean "train is strictly before test"
 story. Episodes are now temporally coherent.
 
-**Streamlit silently strips SVG.** Both `st.html` and
-`st.markdown(unsafe_allow_html=True)` sanitise their input and drop `<defs>` and
-`<marker>` — so the architecture diagram's arrowheads vanished, and in this
-figure's case the entire SVG did. Worse, it fails *quietly*: the page renders,
-just with a blank space where the diagram should be. The fix is to encode the SVG
-as a base64 data URI and pass it to `st.image`, which goes through as a plain
-`<img src>` and cannot be sanitised. `svg_data_uri()` parses the markup with
-ElementTree first, so a malformed diagram fails loudly in one line rather than as
-an empty rectangle in front of a panel.
+**A framework that sanitises your output is a framework you cannot verify.** The
+first version of this UI was Streamlit. Its architecture diagram never rendered:
+both `st.html` and `st.markdown(unsafe_allow_html=True)` sanitise their input and
+silently drop `<defs>` and `<marker>`, so the arrowheads vanished and, in this
+figure's case, the whole SVG did. It failed *quietly* — the page rendered, just
+with a blank space where the diagram should be.
 
-This one is worth dwelling on: the first verification pass *reported the figure
-as missing*, but only because the assertion happened to look for a `role="img"`
-attribute the sanitiser had also stripped. A check that looked for the SVG a
-different way would have passed while the figure was still invisible. Assertions
-that can pass for the wrong reason are worse than no assertions.
+The part worth dwelling on is what happened next. The verification pass *reported
+the figure as missing*, but only because the assertion happened to look for a
+`role="img"` attribute the sanitiser had also stripped. A check that looked for
+the SVG a different way would have passed while the figure was still invisible.
+Assertions that can pass for the wrong reason are worse than no assertions — and
+the console's verification driver is written against that lesson: it scans
+rendered text for `[object Object]`, `undefined`, `NaN` and stray `null` on every
+page, which is a check that cannot pass by accident. It caught two real render
+bugs the same day it was written.
+
+**`Element.append` stringifies `null`.** Both of those bugs were the same
+mistake. `h('div', {}, cond ? x : null)` is fine — the builder filters. But
+`someNode.append(cond ? x : null)` renders the literal text `null` onto the page,
+and `someNode.append(rows.map(...))` renders `[object HTMLDivElement],...`,
+because the native DOM API stringifies anything that is not a `Node`. Both were
+invisible in code review and obvious the moment something scanned the rendered
+text. `add()` in `core.js` is the guarded version, and the debris scan is what
+keeps it honest.
 
 ---
 
-## The demo
+## The console
 
 ```bash
-streamlit run kavach/app/streamlit_app.py      # → http://localhost:8501
+make console        # → http://127.0.0.1:8500
 ```
 
-Four tabs, in the order a panel sees them. Everything runs off local artifacts —
-**no network calls anywhere**, so nothing in the demo can fail because a venue's
-wifi did.
+Not a slide deck with tabs — a tool. The question it is built around is the one a
+risk analyst actually has: *there are 363 alerts in my queue this morning; which
+ones are real, why, and what do I do about them?* Everything else on the pitch —
+the frozen encoder, the cost curve, the live-training moment — is reachable from
+that question rather than presented instead of it.
 
-### 1 · The idea
+Everything runs off local artifacts. **No network calls anywhere**, so nothing in
+the demo can fail because a venue's wifi did.
 
-The architecture as a rendered figure, and the three numbers the whole argument
-rests on: a **149,376-parameter** encoder, **5 probes fitted in 2.95s combined**,
-and a new task trained live in about a second. One paragraph of claim underneath;
-the data-source and split detail folded into an expander so it is available when
-asked for and out of the way when not.
+### Review queue
 
-### 2 · Follow one payment
+The work surface. Every payment the detectors scored, filterable by detector, risk
+band, case status, method, amount and window, and searchable by payment, order or
+identity id.
 
-The walkthrough, one click at a time — gateway → receiver → featuriser → encoder
-→ probe → audit trail. Pick any real payment from the held-out window (caught,
-false positive, or missed) and step through what actually happened to it:
+Ranked by **score ÷ that detector's own threshold**, not raw score. Thresholds
+span 0.72 to 0.98 across the five detectors, so a raw-score ranking would hand the
+top of the queue to whichever detector happens to sit lowest, regardless of
+whether its alerts mattered.
 
-- the signed webhook payload as the gateway emitted it
-- the HMAC check and dedupe key
-- the 42 features, **read from state before it was updated** — the step where the
-  point-in-time rule becomes visible rather than asserted
-- the 128-dim embedding, as a bar chart
-- the score against the operating threshold, on the score distribution
-- the masked-field attribution, ranked, in log-odds
+Each row carries the two or three signals that make it scannable — `16 cards/24h`,
+`21s apart`, `82% refunded` — so most triage decisions never need the case view at
+all. Select rows and block, allow or escalate them in one action.
 
-This is the tab for a panelist who tunes out at "masked-feature pretraining".
-It never says a number it cannot show.
+The KPI strip is deliberately worded as exposure, not savings: **value sitting in
+undecided alerts**. Until a case is worked, nothing has been prevented, and a
+dashboard that says otherwise is lying to its operator.
 
-### 3 · Results, honestly
+### One case
 
-Cost-vs-alert-rate is the centerpiece, not the table — scores are bimodal, so a
-threshold axis crushes the interesting region into one pixel. A dashed line marks
-where the detector actually operates. Switch detectors and the curve changes.
+Click any row. The case view answers four questions in the order they get asked:
 
-When a probe's test precision falls meaningfully below what it reached on
-validation, the tab **says so in a warning box** rather than leaving it in the
-table for someone to notice. `dispute_risk` triggers it: 40% on validation,
-15.7% on test.
+**What is this?** Amount, method, outcome, identity, and the ground-truth label
+kept visually separate from everything the model saw — because a live deployment
+would not have that column.
 
-Every displayed metric is read from `artifacts/probe_report.json` — the same file
-this README's results table is generated from — rather than recomputed. A number
-on screen that disagrees with the document by a decimal is a credibility problem
-in the room, so the sidebar carries a live consistency check that warns if the
-two ever diverge.
+**Why did it fire?** The masked-field audit trail, computed on request against the
+real encoder, with the cost shown on screen: *43 encoder passes in one batch ·
+94 ms*. Ranked log-odds contributions, each with its rarity context
+(`0th percentile — low`, `11.86% of training traffic`). Switch detectors and it
+recomputes — the same payment explained under `card_testing` and under
+`dispute_risk` are different explanations, and being able to show that is the
+point.
 
-### 4 · Train a probe live
+**What else has this identity done?** The surrounding attempts in time order with
+the decision-time row marked. `cust_distinct_cards_24h: 16` is a number; sixteen
+₹5 attempts thirty seconds apart is an argument.
+
+**What do I do?** Block, allow or escalate, with a note. Written to SQLite,
+append-only — a reopen adds an entry rather than deleting the first one, because
+"who cleared this and why" is what an audit asks six weeks later. Decisions
+survive a restart.
+
+Behind tabs: the 42 point-in-time features, the **actual signed webhook envelopes**
+the receiver stored (HMAC state included, when `events.jsonl` is present), and the
+six-step pipeline walkthrough — gateway → receiver → featuriser → encoder → probe
+→ audit trail — for the panelist who tunes out at "masked-feature pretraining".
+
+### Detectors
+
+Held-out metrics per detector, read from `artifacts/probe_report.json` — the same
+file this README's results table is generated from, never recomputed. The sidebar
+carries a live consistency check that says so, and warns if the two ever diverge.
+
+Cost-vs-alert-rate is the centrepiece, not the table. Scores are bimodal, so a
+threshold axis crushes every interesting point into the first pixel; alert rate is
+also the axis an ops team reasons in. A dashed line marks where the detector
+actually operates.
+
+Two controls that make this a tool rather than a report:
+
+- **The cost model is a slider.** The false-positive assumption — 15% of amount —
+  is an assumption, so it is a parameter. Drag it and the curve is recomputed on
+  the held-out window. The honest answer to *"what if a blocked customer costs you
+  more than that"* is a redrawn curve, not a shrug.
+- **The operating point is draggable, and applying it is real.** Move the
+  threshold, watch precision, recall, alert rate and rupee cost recompute, then
+  apply it — and the review queue starts using your number. What it deliberately
+  does **not** touch is `probe_report.json`. The published result keeps meaning
+  what it meant; the UI shows both numbers side by side whenever they differ, and
+  anything recomputed is labelled as recomputed.
+
+When a detector's test precision falls meaningfully below what it reached on
+validation, the page **says so in a warning box** rather than leaving it in a
+table for someone to notice. `dispute_risk` triggers it — 41.8% on validation,
+15.7% on test — and so does `fraud_any`.
+
+### Train a detector
 
 The demo moment. Three ways to define a task:
 
@@ -767,44 +932,85 @@ The demo moment. Three ways to define a task:
 - **Paste labelled rows** — paste payment ids you consider risky and get a
   few-shot detector, with a **one-click pre-baked example** as the fallback if a
   paste goes wrong mid-demo
-- **Custom definition** — a pandas query over `y_` columns only; a definition
-  written in terms of a *feature* is rejected rather than silently accepted,
-  because that would make the resulting score circular
+- **Custom definition** — a pandas query over `y_` columns only. A definition
+  written in terms of a *feature* is rejected with a readable reason rather than
+  silently accepted, because that would make the resulting score circular
 
-Elapsed training time is shown on screen, not narrated from memory. Results are
-keyed by task name in session state, so switching tabs and coming back does not
-lose a result that was already on display. ROC-AUC and PR-AUC lift are shown
-beside precision, because at a 0.2% base rate precision alone makes a working
-detector look broken.
+Press the button and a real `LogisticRegression` is fitted on the frozen
+embeddings and scored — **~1.0s**, measured server-side and shown on screen, not
+narrated from memory. Then the result, in full: ROC-AUC and PR-AUC lift beside
+precision and recall (at a 0.2% base rate, precision alone makes a working
+detector look broken), the positive counts in each split, and the top rows it
+surfaced with ground truth attached so the result can be checked rather than
+taken on trust.
+
+Then **Deploy to the queue**, and the detector the panel just named starts
+producing alerts alongside the shipped five. Its metrics are deliberately *not*
+written into `probe_report.json` — that file is the committed record behind this
+README's table, and a probe fitted thirty seconds ago has no business in it. The
+five committed probes are guarded against deletion for the same reason.
+
+Results are keyed by task name, so navigating away and back never loses one that
+was already on screen.
+
+### Model & data
+
+The evidence page: the architecture as a rendered figure, the masked-feature
+pretraining curve, per-field reconstruction loss (a readout of the *pretraining*
+objective — no label involved), the time split with its promoted-episode count,
+and [the ablation](#does-the-encoder-earn-its-place), including the arm that beats
+this architecture.
 
 ### Built for a live room
 
-- **Warm on launch.** Encoder, embedding cache, probes and held-out scores load
-  once behind a progress bar, and the sidebar shows a **Warm** badge. The first
-  click of the session is never a 12-second rebuild in front of an audience.
-- **No stack traces.** Every panel that can fail is wrapped and fails to a
-  readable message.
-- **No network.** Tabs 2–4 touch nothing but local artifacts.
+- **Warm before the first click.** The encoder, the embedding cache and every
+  probe load once at process start, behind a visible progress bar that names what
+  it is doing. A fresh clone rebuilds the 17MB embedding cache in ~12s — explained
+  on screen, not a frozen page.
+- **Nothing fails with a stack trace.** Every panel that can fail is wrapped and
+  fails to a readable message with a way forward.
+- **Keyboard.** `/` focuses search, `g q` / `g d` / `g t` / `g m` / `g l` jump
+  between pages, `Esc` returns to the queue from a case.
+- **Light and dark**, switched in the header and remembered.
+- **No network, no build step, no CDN.** Plain HTML, CSS and JS. It opens with the
+  network unplugged, which is a test in the suite rather than a claim.
 
 ---
 
 ## Verification
 
-The demo was verified by driving it with Playwright against a real Chrome, not by
-assertion. Playwright is a dev-only tool and is deliberately *not* in
-`requirements.txt`.
+The console was verified by driving the real thing in headless Chrome over the
+DevTools protocol — every route, every case tab, the decision flow, the threshold
+slider, deploy and undeploy — not by assertion. The driver is a dev-only script
+and is deliberately *not* in `requirements.txt`.
 
-- All four tabs render — **0 JS errors, 0 console errors**
-- All six walkthrough steps advance, and the final step renders a real attribution
-- `dispute_risk` triggers the val→test precision warning
-- "Train the probe" clicked in-browser → **1.12s** on screen for the held-out
-  task; the paste-mode fallback trains successfully too
-- A trained result **survives a tab round-trip** (session state verified, not
-  assumed)
-- Audit trail renders in **60–100ms** depending on load
-- Fresh-clone path tested by deleting the embedding cache: rebuilds in **12.5s**
-  from the committed encoder
-- **29/29 tests pass**
+- **40/40 interaction checks pass · 0 console errors, 0 exceptions**
+- Every route renders; the queue, detector, model and log pages are each scanned
+  for `[object Object]`, `undefined`, `NaN` and stray `null` leaking into
+  rendered text — a check that caught two real render bugs
+- Audit trail computed in-browser in **87–97 ms** (43 encoder passes, one batch)
+- Threshold slider recomputes precision, recall and cost on the held-out window;
+  applying it changes the queue and leaves `probe_report.json` untouched
+- "Train the probe" clicked in-browser → **1.04s** on screen for the held-out
+  task, then deployed to the queue and removed again
+- A decision recorded in the browser appears in the case log and survives a
+  process restart
+- `dispute_risk` and `fraud_any` both raise the val→test precision warning
+- Fresh-clone path tested against a missing embedding cache: **15.5s** to rebuild
+  all 34,743 embeddings from the committed encoder (13.9s to embed, 1.6s to write
+  the 16.9MB cache), behind the warm-up progress bar
+- **57/57 tests pass** (`pytest`), including 21 that boot the real API against the
+  real artifacts
+
+The test suite asserts the two properties the demo depends on and a reader cannot
+check by eye:
+
+- **Every API response is strictly valid JSON.** `json.dumps` emits bare `NaN` for
+  a float nan, which `JSON.parse` rejects — and rare-class metrics produce nan
+  routinely. This is the single most likely way for a page to go blank in front of
+  an audience.
+- **Every reported metric equals `probe_report.json`.** If a number on a screen
+  ever drifts from a number in this document, the suite fails.
 
 ---
 
@@ -812,10 +1018,13 @@ assertion. Playwright is a dev-only tool and is deliberately *not* in
 
 Honest gaps, in the order I would close them:
 
-1. **No ablation against a plain baseline.** The strongest missing evidence is
-   logistic regression on the *raw 42 features*, no encoder. If that matches the
-   probes, the encoder is not earning its place. This is the first experiment I
-   would run and the most likely thing a panel asks for.
+1. **A gradient-boosted tree is more accurate than this, on every task.**
+   [Measured, not conceded](#does-the-encoder-earn-its-place) — mean PR-AUC 0.883
+   against 0.709. The architecture's case is marginal cost and a shared
+   representation, not accuracy at this scale. The experiment I would run next is
+   whether the gap closes with more pretraining: validation loss was still falling
+   at the last epoch, so the encoder is under-trained, and that is the cheapest
+   available improvement to every probe at once.
 2. **The traffic is synthetic.** Free Test Mode keys would let the benign
    background come from real Razorpay test traffic, with synthetic positives
    injected on top.
@@ -824,11 +1033,20 @@ Honest gaps, in the order I would close them:
    episode spans many identities; the detection signal then has to come from
    card-level and merchant-level context.
 4. **Thin validation positives for rare classes.** 26–51 positives makes a noisy
-   threshold. More data, or cross-validated threshold selection.
-5. **No drift monitoring.** The encoder is frozen, which is the point — but
-   frozen also means it degrades silently as traffic shifts.
-6. **Single merchant.** Every feature is merchant-scoped; cross-merchant signal
-   is where a platform like Razorpay would have a real advantage.
+   threshold, and it shows: two detectors lose more than 10 points of precision
+   between validation and test. More data, or cross-validated threshold selection.
+5. **No drift monitoring.** The encoder is frozen, which is the point — but frozen
+   also means it degrades silently as traffic shifts. The console has the pieces
+   for it (every payment is scored and stored) and none of the wiring.
+6. **The queue replays a captured window; it does not score a live stream.**
+   Scoring a webhook as it arrives needs the featuriser's rolling state to run
+   incrementally rather than as a batch pass. That is a real piece of work and it
+   is not done.
+7. **Single merchant.** Every feature is merchant-scoped; cross-merchant signal is
+   where a platform like Razorpay would have a real advantage.
+8. **Redundant features.** Six fields have near-zero reconstruction loss, meaning
+   the encoder learned to read them off the others. A leaner feature set is an
+   obvious cheap experiment.
 
 ---
 
@@ -859,20 +1077,37 @@ kavach/
     tasks.py                 task definitions (and the two held out for the demo)
     probe.py                 logistic probe + registry
     train_all.py             train every built-in probe, report held-out metrics
-  eval/metrics.py            precision/recall/PR-AUC/lift + the rupee cost model
+  eval/
+    metrics.py               precision/recall/PR-AUC/lift + the rupee cost model
+    ablation.py              frozen encoder vs raw features vs gradient boosting
   explain/audit.py           masked-field attribution + KernelSHAP cross-check
-  app/streamlit_app.py       the demo — warm-up, walkthrough, results, live probe
+  serve/                     the risk console
+    __main__.py              python -m kavach.serve
+    state.py                 warm-up: encoder, embeddings, probes, scores, indexes
+    store.py                 SQLite — analyst decisions and threshold overrides
+    api.py                   JSON API + serves the single-page app
+    static/                  no build step, no CDN, no framework
+      index.html             the shell
+      app.css                design tokens, light and dark
+      core.js                DOM helpers, formatting, SVG chart primitives
+      queue.js               the review queue
+      case.js                one case: verdicts, audit trail, history, decision
+      detectors.js           metrics, cost curves, threshold and cost-model controls
+      train.js               train a new detector, live
+      evidence.js            encoder, ablation, case log
+      app.js                 shell, hash router, warm-up screen, shortcuts
 tests/
   test_leakage.py            the tests that make the metrics believable
   test_pipeline.py           signing, schema, encoder, masking
   test_explain.py            audit-trail integration tests
+  test_ablation.py           the ablation is a like-for-like comparison
+  test_serve.py              the console API contract, end to end
 scripts/
-  run_pipeline.{sh,ps1}      one-shot: capture → featurise → pretrain → probes
+  run_pipeline.{sh,ps1}      one-shot: capture → featurise → pretrain → probes → ablation
+  run_console.{sh,ps1}       start the risk console
   update_readme_results.py   regenerate the results table from probe_report.json
   shap_crosscheck.py         verify the fast explainer against real KernelSHAP
 ```
-
-~5,200 lines across 30 modules.
 
 ---
 
@@ -884,13 +1119,18 @@ python -m kavach.ingest.capture --fresh --customers 4000 --days 60
 python -m kavach.data.featurize
 python -m kavach.model.pretrain --epochs 12 --d-model 64 --layers 4
 python -m kavach.probes.train_all --rebuild-embeddings
+python -m kavach.eval.ablation                  # --no-gbm to skip the slow arm
+
+# the console
+python -m kavach.serve                          # :8500, loopback only
+python -m kavach.serve --port 9000 --reload
+scripts/run_console.ps1
 
 # servers, if you want them separately (live Test Mode uses the receiver alone)
 scripts/run_receiver.ps1        # :8000, expose this via ngrok
 scripts/run_gateway.ps1         # :8001, not used in live mode
 
-# demo, tests, reporting
-streamlit run kavach/app/streamlit_app.py
+# tests and reporting
 python -m pytest
 python scripts/update_readme_results.py
 python scripts/shap_crosscheck.py --probe fraud_any --rows 20
@@ -900,10 +1140,15 @@ Useful flags: `--episode-scale` multiplies attack frequency ·
 `--no-precision-floor` picks thresholds on cost alone · `--seed` for
 reproducibility (default `20260905`, the application deadline).
 
+The console writes analyst decisions and threshold overrides to
+`data/decisions.db`. It is gitignored — local operator state, not a committed
+result. Delete it, or use **Clear the log** on the case-log page, for a clean run.
+
 ---
 
 ## Stack
 
-PyTorch (CPU) · scikit-learn · FastAPI · Faker · SHAP · Streamlit · pandas /
-pyarrow · Altair. Everything free and open source; no paid API, model, or
-infrastructure anywhere in the stack.
+PyTorch (CPU) · scikit-learn · FastAPI · Faker · SHAP · pandas / pyarrow ·
+SQLite · vanilla HTML/CSS/JS. Everything free and open source; no paid API,
+model, or infrastructure anywhere in the stack, and no runtime dependency the
+console has to fetch from a network.

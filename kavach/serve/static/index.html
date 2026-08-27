@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kavach — risk console</title>
+  <meta name="description" content="One frozen transaction encoder, many risk probes. Alert triage, audit trails and live probe training on captured Razorpay-shaped webhook traffic.">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛡</text></svg>">
+  <script>
+    /* Applied before first paint so a dark-mode user never sees a white flash. */
+    (function () {
+      try {
+        var t = localStorage.getItem('kavach.theme');
+        if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = t;
+      } catch (e) { /* private mode: the light default is already correct */ }
+    })();
+  </script>
+</head>
+<body>
+  <div id="app">
+    <div class="warming">
+      <div class="box">
+        <div class="mark">🛡</div>
+        <h1>Kavach</h1>
+        <p class="muted">Starting the console…</p>
+      </div>
+    </div>
+  </div>
+  <div id="toasts"></div>
+  <div class="tip" id="tip"></div>
+  <!-- Plain scripts in dependency order: helpers and charts first, the views
+       next, the router last. No modules, so this works from file:// too. -->
+  <script src="/core.js"></script>
+  <script src="/queue.js"></script>
+  <script src="/case.js"></script>
+  <script src="/detectors.js"></script>
+  <script src="/train.js"></script>
+  <script src="/evidence.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

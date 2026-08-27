@@ -16,6 +16,10 @@ data/raw/*.jsonl
 data/processed/*.parquet
 data/processed/*.npz
 
+# Analyst decisions and threshold overrides made in the console. Local
+# operator state, not part of the project's committed results.
+data/decisions.db
+
 # The embedding cache is 17MB and rebuilds from the encoder in ~12 seconds.
 # Not worth carrying in a public repo.
 artifacts/embeddings.npz

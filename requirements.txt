@@ -15,10 +15,13 @@ uvicorn[standard]>=0.29
 httpx>=0.27                # client for both api.razorpay.com and the local gateway
 python-dotenv>=1.0
 
-# --- explanation + demo -------------------------------------------------
-shap>=0.45                 # per-decision audit trail (track requirement)
-streamlit>=1.33
-altair>=5.2
+# --- explanation --------------------------------------------------------
+shap>=0.45                 # KernelSHAP cross-check for the audit trail
+
+# --- the console --------------------------------------------------------
+# The risk console is served by the FastAPI above; its frontend is plain
+# HTML/CSS/JS in kavach/serve/static with no build step and no CDN, so there
+# is no JS toolchain to install and nothing for it to fetch at runtime.
 
 # --- dev ----------------------------------------------------------------
 pytest>=8.0
